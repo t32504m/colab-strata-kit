@@ -35,6 +35,7 @@ DRIVE_CACHE_DIR="${DRIVE_CACHE_DIR:-$DRIVE_MOUNT/MyDrive/strata-colab-cache}"
 DRIVE_STATUS=/content/.strata-colab/drive-status
 # この起動の目印。Drive のマウント結果をこれと一緒に書き、VM 側の strata_fast.py が前回の結果と取り違えないようにする
 DRIVE_TOKEN="${DRIVE_TOKEN:-$(date +%s%N)}"
+SSH_WAIT_RETRIES="${SSH_WAIT_RETRIES:-15}"
 
 # ssh_config が $COLAB_SESSION を参照する
 export COLAB_SESSION
@@ -73,7 +74,10 @@ ensure_master() {
     (
         flock 9
         ctl check >/dev/null 2>&1 && exit 0
-        setsid -w ssh "${SSH_OPTS[@]}" -o ControlMaster=yes -N -f "$SSH_HOST"
+        # 前の接続が突然切れてソケットだけ残っていると新しい共有接続を作れないため、応答しないソケットを消す
+        rm -f "$HOME/.ssh/colab-cm-$COLAB_SESSION"
+        # ControlPersist によりデーモン化時に ProxyCommand の FD が切り離される。setup.lock (FD 8) や lock (FD 9) も引き継がせない
+        setsid -w ssh "${SSH_OPTS[@]}" -o ControlMaster=yes -N -f "$SSH_HOST" 8>&- 9>&-
     ) 9>"$HOME/.ssh/colab-cm-$COLAB_SESSION.lock"
 }
 
@@ -204,13 +208,22 @@ local_port_in_use() { ss -ltnH "sport = :$LOCAL_PORT" 2>/dev/null | grep -q .; }
 
 # SSH が通るまで待つ。VM の起動直後は少し時間がかかる
 wait_ssh() {
-    local i err
-    for i in 1 2 3 4 5 6; do
+    local i err detail max="$SSH_WAIT_RETRIES"
+    for (( i = 1; i <= max; i++ )); do
         err="$(rssh true 2>&1 >/dev/null)" && return 0
+        if [[ -z "${err//[[:space:]]/}" ]] && session_exists; then
+            if err="$(ssh "${SSH_OPTS[@]}" -o ControlMaster=no -o ControlPersist=no -o LogLevel=INFO "$SSH_HOST" true 2>&1 >/dev/null)"; then
+                err="direct SSH succeeded while ControlMaster failed"
+            fi
+        fi
         if grep -q "429" <<<"$err"; then
-            warn "$(msg ssh_busy_429 "$i")"
+            warn "$(msg ssh_busy_429 "$i" "$max")"
         else
-            warn "$(msg ssh_waiting "$i")"
+            warn "$(msg ssh_waiting "$i" "$max")"
+        fi
+        detail="$(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -n 3 || true)"
+        if [[ -n "$detail" ]]; then
+            printf '%s\n' "$detail" | sed 's/^/    [ssh] /' >&2
         fi
         sleep 10
     done
@@ -218,7 +231,10 @@ wait_ssh() {
 }
 
 # ---- 共有 SSH 接続のトンネル ----
-stop_master() { ctl exit >/dev/null 2>&1 || true; }
+stop_master() {
+    ctl exit >/dev/null 2>&1 || true
+    ctl check >/dev/null 2>&1 || rm -f "$HOME/.ssh/colab-cm-$COLAB_SESSION"
+}
 
 FWD_SPEC="127.0.0.1:$LOCAL_PORT:127.0.0.1:$REMOTE_PORT"
 KEEPALIVE_PID=""

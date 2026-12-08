@@ -59,11 +59,11 @@ _m ssh_no_response \
     "SSH の応答がありません。" \
     "No response over SSH."
 _m ssh_busy_429 \
-    "別の colab ssh がこのランタイムに接続中です。手動の colab ssh を閉じてください。%s/6 回目" \
-    "Another colab ssh is connected to this runtime. Close your manual colab ssh. Attempt %s/6"
+    "別の colab ssh がこのランタイムに接続中です。手動の colab ssh を閉じてください。%s/%s 回目" \
+    "Another colab ssh is connected to this runtime. Close your manual colab ssh. Attempt %s/%s"
 _m ssh_waiting \
-    "SSH 接続を待っています。%s/6 回目" \
-    "Waiting for SSH. Attempt %s/6"
+    "SSH 接続を待っています。%s/%s 回目" \
+    "Waiting for SSH. Attempt %s/%s"
 _m ssh_failed \
     "SSH で接続できません。ssh_config を見直し、./ssh.sh -v true で詳細を確認してください。" \
     "Cannot connect over SSH. Check ssh_config and run ./ssh.sh -v true for details."

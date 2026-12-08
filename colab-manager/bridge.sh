@@ -11,8 +11,8 @@ export TERM=dumb
 # Manager から呼ばれると画面が無く、colab（rich）が幅を 1 と見て、エラーを1文字ずつ改行して書く（2026-11-17）
 export COLUMNS=80 LINES=50   # Manager のログ欄（右側、約 80 文字）に合わせる
 # A100 が空いていない（assign が Service Unavailable）ときに、待ってやり直す回数と間隔。ランタイムは作られないので CU はかからない
-ASSIGN_TRIES="${ASSIGN_TRIES:-10}"
-ASSIGN_WAIT_SEC="${ASSIGN_WAIT_SEC:-60}"
+ASSIGN_TRIES="${ASSIGN_TRIES:-20}"
+ASSIGN_WAIT_SEC="${ASSIGN_WAIT_SEC:-30}"
 mkdir -p "$APP/state"
 STOP="$APP/state/stop.request"
 PHASE="$APP/state/phase"
@@ -21,7 +21,7 @@ phase() { printf '%s\n' "$1" > "$PHASE"; echo "[manager] $1"; }
 state() {
   local out rc
   set +e; out="$(timeout -k 5 45 colab status -s strata </dev/null 2>&1)"; rc=$?; set -e
-  if [[ $rc == 0 ]] && grep -q "Session 'strata' not found" <<<"$out"; then echo absent
+  if [[ "$rc" == 0 || "$rc" == 1 ]] && grep -q "Session 'strata' not found" <<<"$out"; then echo absent
   elif [[ $rc == 0 ]] && grep -q '\[strata\].*Status:' <<<"$out"; then echo present
   elif grep -Eq 'Enter the authorization code|Could not (read|save) the OAuth token|keyring.*locked' <<<"$out"; then
     echo MANAGER_AUTH_REQUIRED >&2
@@ -132,6 +132,8 @@ case "${1:-}" in
     if [[ "$s" == absent ]]; then
       [[ "$action" == start ]] || { echo 'No runtime. Use Start.' >&2; setup_ok=1; exit 4; }
       phase allocating
+      # 前のランタイムへの共有 SSH 接続や残存ソケットがあれば閉じる
+      stop_master || true
       args=(-s strata --gpu A100)
       [[ "$HIGH_MEM" == 1 ]] && args+=(--high-mem)
       for try in $(seq 1 "$ASSIGN_TRIES"); do

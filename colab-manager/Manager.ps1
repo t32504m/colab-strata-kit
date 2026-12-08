@@ -1,4 +1,4 @@
-param([switch]$Preview,[switch]$RenderPreview,[switch]$CaptureStatus,[switch]$StartOnOpen,[switch]$NoAutoStart)
+﻿param([switch]$Preview,[switch]$RenderPreview,[switch]$CaptureStatus,[switch]$StartOnOpen,[switch]$NoAutoStart)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\Core.ps1"
 . "$PSScriptRoot\Progress.ps1"
@@ -11,6 +11,8 @@ $script:lastState='unknown'; $script:balance=$null; $script:rate=$null; $script:
 $script:nextPoll=[DateTime]::MinValue; $script:autoPending=$false; $script:ready=$false;$script:everReady=$false; $script:healthTask=$null
 $script:captured=$false
 $script:stopNotified=$false
+$script:gpuNotified=$false;$script:sawAllocating=$false;$script:trayIcon=$null
+if(!$Preview){$script:trayIcon=[Windows.Forms.NotifyIcon]::new();$script:trayIcon.Icon=[Drawing.SystemIcons]::Information;$script:trayIcon.Text='Colab Manager — Strata';$script:trayIcon.Visible=$true}
 $script:lastHealthError='';$script:lastHealthRecord='';$script:uiError=''
 $script:statusMessage=''
 # 開いたらそのまま起動する（-NoAutoStart で無効、-Preview では起動しない）。稼働中のランタイムがあれば監視だけにする。
@@ -85,7 +87,7 @@ function Begin-Operation($action) {
         $script:lease.runId=[guid]::NewGuid().ToString();$script:lease.requestStop=$false;$script:lease.armed=$true;New-Limits
     }
     $stopFile=Join-Path $StateRoot 'stop.request';if(Test-Path $stopFile){Remove-Item -LiteralPath $stopFile}
-    $script:stopNotified=$false
+    $script:stopNotified=$false;$script:gpuNotified=$false;$script:sawAllocating=$false
     Record-Event "操作開始: $action"
     $script:operation=Start-Bridge $action ('operation-'+[DateTime]::UtcNow.Ticks)
     $script:autoPending=$auto.Checked;$script:ready=$false;$script:everReady=$false;$script:nextPoll=[DateTime]::MinValue
@@ -228,6 +230,13 @@ $timer.Add_Tick({
     $statusLabel.Text=if($script:ready){'準備完了 — '+$script:lastHealth.model+' / '+$script:lastHealth.max_context+' ctx'}elseif($script:lastState -eq 'absent'){'Colabは停止中'}elseif($script:lastState -eq 'present'){'Colabは稼働中 — モデル準備中、またはトンネル未接続'}else{'状態を確認できません — 停止済みとは限りません'}
     if(!$script:ready -and $script:operation -and !$script:operation.Process.HasExited){
       $phase=try{(Get-Content (Join-Path $StateRoot 'phase') -Raw -ErrorAction Stop).Trim()}catch{'checking'}
+      if($phase -in @('allocating','waiting-gpu')){$script:sawAllocating=$true}
+      if($script:sawAllocating -and !$script:gpuNotified -and $phase -in @('ssh','preparing','ready')){
+        $script:gpuNotified=$true
+        Record-Event 'A100 確保完了を通知'
+        try{[Media.SystemSounds]::Asterisk.Play()}catch{}
+        if($script:trayIcon){try{$script:trayIcon.ShowBalloonTip(8000,'Colab Manager — A100 を確保しました','A100 ランタイムの割り当てが完了しました。SSH・モデル準備へ進みます。',[Windows.Forms.ToolTipIcon]::Info)}catch{}}
+      }
       $phaseNames=@{checking='既存ランタイムを確認中';allocating='A100を割り当て中';'waiting-gpu'='A100の空き待ち（Colab側が満杯。自動でやり直す。CUはかからない）';ssh='SSH接続を準備中';preparing='モデルを準備中';ready='Colab準備完了 — Windows側APIへの接続待ち';cancelling='起動の取り消し中'}
       $phaseText=if($phaseNames.ContainsKey($phase)){$phaseNames[$phase]}else{$phase}
       if($phase -eq 'preparing'){$phaseText=Get-StartupProgress (Get-JobText $script:operation)}
@@ -297,4 +306,4 @@ if($Preview -and $RenderPreview){
         $bitmap.Dispose();$form.Close()
     })
 }
-try{[void]$form.ShowDialog()}finally{$timer.Stop();$http.Dispose();if(!$Preview){$mutex.ReleaseMutex()};$mutex.Dispose()}
+try{[void]$form.ShowDialog()}finally{$timer.Stop();$http.Dispose();if($script:trayIcon){$script:trayIcon.Visible=$false;$script:trayIcon.Dispose()};if(!$Preview){$mutex.ReleaseMutex()};$mutex.Dispose()}
